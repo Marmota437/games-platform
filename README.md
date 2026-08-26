@@ -40,9 +40,56 @@ Implemented games:**Impostor** (might add more later)
 - Docker
 - Docker Compose
 
-## Running the project
+## Running the Project
 
 Clone the repository and install dependencies:
 
 ```bash
 uv sync
+```
+
+Start PostgreSQL:
+
+```bash
+docker compose up -d
+```
+
+Run database migrations:
+
+```bash
+uv run alembic upgrade head
+```
+
+Seed the database:
+
+```bash
+uv run python -m games_platform.seed
+```
+
+Start the backend:
+
+```bash
+uv run uvicorn games_platform.main:app --reload
+```
+
+The API will be available at:
+
+```text
+http://127.0.0.1:8000
+```
+
+Swagger documentation:
+
+```text
+http://127.0.0.1:8000/docs
+```
+
+## Environment Variables
+
+Create a `.env` file based on `.env.example`.
+
+Example:
+
+```env
+DATABASE_URL=postgresql+psycopg://games_user:games_password@localhost:5432/games_platform
+```
