@@ -1,5 +1,7 @@
 import asyncio
+import math
 import random
+from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload
@@ -8,6 +10,7 @@ from games_platform.database import SessionLocal
 from games_platform.games.impostor.models import (
     ImpostorRoundModel,
     ImpostorTurnModel,
+    ImpostorVoteModel,
     ImpostorVoteRequestModel,
     ImpostorWordModel,
 )
@@ -21,11 +24,7 @@ from games_platform.websocket.manager import manager
 def get_random_word(
     db: Session,
 ) -> ImpostorWordModel:
-    words = list(
-        db.scalars(
-            select(ImpostorWordModel)
-        ).all()
-    )
+    words = list(db.scalars(select(ImpostorWordModel)).all())
 
     if not words:
         raise RuntimeError("No impostor words available")
@@ -41,18 +40,18 @@ def choose_impostor(
 
     return random.choice(players)
 
+
 def get_current_round(
     db: Session,
     room_id: int,
 ) -> ImpostorRoundModel | None:
     return db.scalar(
         select(ImpostorRoundModel)
-        .where(
-            ImpostorRoundModel.room_id == room_id
-        )
+        .where(ImpostorRoundModel.room_id == room_id)
         .order_by(ImpostorRoundModel.id.desc())
         .limit(1)
     )
+
 
 def get_role_message(
     db: Session,
@@ -80,6 +79,7 @@ def get_role_message(
         "word": word.word,
     }
 
+
 def generate_turn_order(
     players: list[PlayerModel],
 ) -> list[PlayerModel]:
@@ -89,6 +89,7 @@ def generate_turn_order(
     random.shuffle(ordered_players)
 
     return ordered_players
+
 
 async def finish_discussion_timer(
     room_id: int,
@@ -121,9 +122,7 @@ async def finish_discussion_timer(
         request_count = db.scalar(
             select(func.count())
             .select_from(ImpostorVoteRequestModel)
-            .where(
-                ImpostorVoteRequestModel.round_id == round_.id
-            )
+            .where(ImpostorVoteRequestModel.round_id == round_.id)
         )
 
         required_count = (len(room.players) + 1) // 2
@@ -196,6 +195,7 @@ async def finish_discussion_timer(
                 "total_players": len(first_cycle_turns),
             },
         )
+
 
 def get_game_state(
     db: Session,
@@ -281,7 +281,7 @@ def get_game_state(
 
                 state["position"] = current_turn.position + 1
 
-        player_count = db.scalar(
+        total_players = db.scalar(
             select(func.count())
             .select_from(ImpostorTurnModel)
             .where(
@@ -290,15 +290,13 @@ def get_game_state(
             )
         )
 
-        state["total_players"] = player_count
+        state["total_players"] = total_players
 
     if round_.phase == "discussion":
         request_count = db.scalar(
             select(func.count())
             .select_from(ImpostorVoteRequestModel)
-            .where(
-                ImpostorVoteRequestModel.round_id == round_.id
-            )
+            .where(ImpostorVoteRequestModel.round_id == round_.id)
         )
 
         required_count = (len(room.players) + 1) // 2
@@ -310,13 +308,112 @@ def get_game_state(
             )
         )
 
-        state["voting_requests"] = request_count
-        state["voting_required"] = required_count
-        state["has_requested_voting"] = (
-            has_requested is not None
+        last_completed_at = db.scalar(
+            select(func.max(ImpostorTurnModel.completed_at)).where(
+                ImpostorTurnModel.round_id == round_.id,
+                ImpostorTurnModel.cycle == round_.clue_cycle,
+            )
         )
 
+        discussion_seconds = 10
+
+        if last_completed_at is not None:
+            elapsed = (datetime.now(UTC) - last_completed_at).total_seconds()
+
+            discussion_seconds = max(
+                0,
+                math.ceil(10 - elapsed),
+            )
+
+        state["voting_requests"] = request_count
+        state["voting_required"] = required_count
+        state["has_requested_voting"] = has_requested is not None
+        state["discussion_seconds"] = discussion_seconds
+
+    if round_.phase == "voting":
+        vote_count = db.scalar(
+            select(func.count())
+            .select_from(ImpostorVoteModel)
+            .where(ImpostorVoteModel.round_id == round_.id)
+        )
+
+        has_voted = db.scalar(
+            select(ImpostorVoteModel.id).where(
+                ImpostorVoteModel.round_id == round_.id,
+                ImpostorVoteModel.voter_player_id == player.id,
+            )
+        )
+
+        state["votes_submitted"] = vote_count
+        state["total_players"] = len(room.players)
+        state["has_voted"] = has_voted is not None
+
+    if round_.phase == "finished":
+        vote_results = db.execute(
+            select(
+                ImpostorVoteModel.target_player_id,
+                func.count(ImpostorVoteModel.id).label("votes"),
+            )
+            .where(ImpostorVoteModel.round_id == round_.id)
+            .group_by(ImpostorVoteModel.target_player_id)
+            .order_by(func.count(ImpostorVoteModel.id).desc())
+        ).all()
+
+        if vote_results:
+            voted_player_id = vote_results[0].target_player_id
+
+            voted_player = db.get(
+                PlayerModel,
+                voted_player_id,
+            )
+
+            impostor = db.get(
+                PlayerModel,
+                round_.impostor_player_id,
+            )
+
+            if voted_player is not None and impostor is not None:
+                results = []
+
+                for result in vote_results:
+                    result_player = db.get(
+                        PlayerModel,
+                        result.target_player_id,
+                    )
+
+                    if result_player is None:
+                        continue
+
+                    results.append(
+                        {
+                            "player": {
+                                "id": result_player.id,
+                                "nickname": result_player.nickname,
+                            },
+                            "votes": result.votes,
+                        }
+                    )
+
+                impostor_caught = voted_player.id == impostor.id
+
+                state["result"] = "players_win" if impostor_caught else "impostor_wins"
+
+                state["impostor_caught"] = impostor_caught
+
+                state["voted_player"] = {
+                    "id": voted_player.id,
+                    "nickname": voted_player.nickname,
+                }
+
+                state["impostor"] = {
+                    "id": impostor.id,
+                    "nickname": impostor.nickname,
+                }
+
+                state["votes"] = results
+
     return state
+
 
 def create_impostor_round(
     db: Session,
@@ -325,9 +422,7 @@ def create_impostor_round(
 ) -> tuple[ImpostorRoundModel, list[PlayerModel]]:
     word = get_random_word(db)
 
-    impostor = choose_impostor(
-        room.players
-    )
+    impostor = choose_impostor(room.players)
 
     round_ = ImpostorRoundModel(
         room_id=room.id,
@@ -341,9 +436,7 @@ def create_impostor_round(
     db.add(round_)
     db.flush()
 
-    turn_order = generate_turn_order(
-        room.players
-    )
+    turn_order = generate_turn_order(room.players)
 
     for position, player in enumerate(turn_order):
         turn = ImpostorTurnModel(

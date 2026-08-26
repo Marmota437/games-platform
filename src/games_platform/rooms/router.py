@@ -132,6 +132,7 @@ def get_room(
 
     return room
 
+
 @router.post(
     "/{code}/join",
     response_model=RoomSession,
@@ -207,7 +208,7 @@ def join_room(
             "player": jsonable_encoder(player_response),
         },
     )
-    
+
     updated_room = db.scalar(
         select(RoomModel)
         .options(selectinload(RoomModel.players))
@@ -220,6 +221,7 @@ def join_room(
         session_token=player.session_token,
     )
 
+
 @router.websocket("/{code}/ws")
 async def room_websocket(
     websocket: WebSocket,
@@ -229,6 +231,7 @@ async def room_websocket(
     code = code.upper()
 
     role_message = None
+    game_state = None
 
     with SessionLocal() as db:
         room = db.scalar(
@@ -274,24 +277,23 @@ async def room_websocket(
 
         room_data = Room.model_validate(room)
 
-        if room.status == "playing":
-            round_ = get_current_round(
+        game_state = get_game_state(
+            db,
+            room,
+            player,
+        )
+
+        round_ = get_current_round(
+            db,
+            room.id,
+        )
+
+        if round_ is not None and round_.phase != "finished":
+            role_message = get_role_message(
                 db,
-                room.id,
+                round_,
+                player.id,
             )
-
-            if round_ is not None:
-                role_message = get_role_message(
-                    db,
-                    round_,
-                    player.id,
-                )
-
-    game_state = get_game_state(
-        db,
-        room,
-        player,
-    )
 
     await manager.connect(
         code,
@@ -307,14 +309,10 @@ async def room_websocket(
     )
 
     if game_state is not None:
-        await websocket.send_json(
-            game_state
-        )
+        await websocket.send_json(game_state)
 
     if role_message is not None:
-        await websocket.send_json(
-            role_message
-        )
+        await websocket.send_json(role_message)
 
     try:
         while True:
@@ -326,6 +324,7 @@ async def room_websocket(
             player_id,
             websocket,
         )
+
 
 @router.post("/{code}/start")
 async def start_room(
@@ -434,6 +433,7 @@ async def start_room(
         "mode": round_.mode,
     }
 
+
 @router.post("/{code}/turn")
 async def submit_turn(
     code: str,
@@ -443,10 +443,7 @@ async def submit_turn(
 ):
     code = code.upper()
 
-    room = db.scalar(
-        select(RoomModel)
-        .where(RoomModel.code == code)
-    )
+    room = db.scalar(select(RoomModel).where(RoomModel.code == code))
 
     if room is None:
         raise HTTPException(
@@ -484,7 +481,6 @@ async def submit_turn(
             detail="Clue phase has finished",
         )
 
-
     current_turn = db.scalar(
         select(ImpostorTurnModel)
         .where(
@@ -507,7 +503,7 @@ async def submit_turn(
             status_code=403,
             detail="It is not your turn",
         )
-    
+
     if round_.mode == "online":
         if data.clue is None or not data.clue.strip():
             raise HTTPException(
@@ -518,9 +514,7 @@ async def submit_turn(
         current_turn.clue = data.clue.strip()
 
     current_turn.completed = True
-    current_turn.completed_at = datetime.now(
-        UTC
-    )
+    current_turn.completed_at = datetime.now(UTC)
 
     db.commit()
 
@@ -600,6 +594,7 @@ async def submit_turn(
         "status": "discussion",
     }
 
+
 @router.post("/{code}/voting/request")
 async def request_voting(
     code: str,
@@ -674,9 +669,7 @@ async def request_voting(
     request_count = db.scalar(
         select(func.count())
         .select_from(ImpostorVoteRequestModel)
-        .where(
-            ImpostorVoteRequestModel.round_id == round_.id
-        )
+        .where(ImpostorVoteRequestModel.round_id == round_.id)
     )
 
     player_count = len(room.players)
@@ -719,6 +712,7 @@ async def request_voting(
         "current": request_count,
         "required": required_count,
     }
+
 
 @router.post("/{code}/vote")
 async def submit_vote(
@@ -815,9 +809,7 @@ async def submit_vote(
     vote_count = db.scalar(
         select(func.count())
         .select_from(ImpostorVoteModel)
-        .where(
-            ImpostorVoteModel.round_id == round_.id
-        )
+        .where(ImpostorVoteModel.round_id == round_.id)
     )
 
     total_players = len(room.players)
@@ -847,15 +839,9 @@ async def submit_vote(
             ImpostorVoteModel.target_player_id,
             func.count(ImpostorVoteModel.id).label("votes"),
         )
-        .where(
-            ImpostorVoteModel.round_id == round_.id
-        )
-        .group_by(
-            ImpostorVoteModel.target_player_id
-        )
-        .order_by(
-            func.count(ImpostorVoteModel.id).desc()
-        )
+        .where(ImpostorVoteModel.round_id == round_.id)
+        .group_by(ImpostorVoteModel.target_player_id)
+        .order_by(func.count(ImpostorVoteModel.id).desc())
     ).all()
 
     max_votes = vote_results[0].votes
@@ -897,9 +883,7 @@ async def submit_vote(
         )
 
         db.execute(
-            delete(ImpostorVoteModel).where(
-                ImpostorVoteModel.round_id == round_.id
-            )
+            delete(ImpostorVoteModel).where(ImpostorVoteModel.round_id == round_.id)
         )
 
         db.execute(
@@ -954,7 +938,7 @@ async def submit_vote(
         return {
             "status": "tie",
         }
-    
+
     voted_player_id = top_players[0]
 
     voted_player = db.get(
@@ -973,9 +957,7 @@ async def submit_vote(
             detail="Game state is invalid",
         )
 
-    impostor_caught = (
-        voted_player.id == impostor.id
-    )
+    impostor_caught = voted_player.id == impostor.id
 
     round_.phase = "finished"
     room.status = "finished"
@@ -986,11 +968,7 @@ async def submit_vote(
         code,
         {
             "type": "game_finished",
-            "result": (
-                "players_win"
-                if impostor_caught
-                else "impostor_wins"
-            ),
+            "result": ("players_win" if impostor_caught else "impostor_wins"),
             "impostor_caught": impostor_caught,
             "voted_player": {
                 "id": voted_player.id,
@@ -1008,6 +986,7 @@ async def submit_vote(
         "status": "finished",
         "impostor_caught": impostor_caught,
     }
+
 
 @router.post("/{code}/play-again")
 async def play_again(
@@ -1129,6 +1108,7 @@ async def play_again(
         "mode": round_.mode,
     }
 
+
 @router.delete("/{code}/leave")
 async def leave_room(
     code: str,
@@ -1231,6 +1211,7 @@ async def leave_room(
         "status": "left",
     }
 
+
 @router.delete("/{code}/leave")
 async def leave_room(
     code: str,
@@ -1279,12 +1260,8 @@ async def leave_room(
 
     remaining_players = db.scalars(
         select(PlayerModel)
-        .where(
-            PlayerModel.room_id == room.id
-        )
-        .order_by(
-            PlayerModel.joined_at
-        )
+        .where(PlayerModel.room_id == room.id)
+        .order_by(PlayerModel.joined_at)
     ).all()
 
     if not remaining_players:
