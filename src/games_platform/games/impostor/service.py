@@ -1,0 +1,362 @@
+import asyncio
+import random
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session, selectinload
+
+from games_platform.database import SessionLocal
+from games_platform.games.impostor.models import (
+    ImpostorRoundModel,
+    ImpostorTurnModel,
+    ImpostorVoteRequestModel,
+    ImpostorWordModel,
+)
+from games_platform.rooms.models import (
+    PlayerModel,
+    RoomModel,
+)
+from games_platform.websocket.manager import manager
+
+
+def get_random_word(
+    db: Session,
+) -> ImpostorWordModel:
+    words = list(
+        db.scalars(
+            select(ImpostorWordModel)
+        ).all()
+    )
+
+    if not words:
+        raise RuntimeError("No impostor words available")
+
+    return random.choice(words)
+
+
+def choose_impostor(
+    players: list[PlayerModel],
+) -> PlayerModel:
+    if not players:
+        raise RuntimeError("No players available")
+
+    return random.choice(players)
+
+def get_current_round(
+    db: Session,
+    room_id: int,
+) -> ImpostorRoundModel | None:
+    return db.scalar(
+        select(ImpostorRoundModel)
+        .where(
+            ImpostorRoundModel.room_id == room_id
+        )
+        .order_by(ImpostorRoundModel.id.desc())
+        .limit(1)
+    )
+
+def get_role_message(
+    db: Session,
+    round_: ImpostorRoundModel,
+    player_id: int,
+) -> dict | None:
+    word = db.get(
+        ImpostorWordModel,
+        round_.word_id,
+    )
+
+    if word is None:
+        return None
+
+    if round_.impostor_player_id == player_id:
+        return {
+            "type": "role",
+            "role": "impostor",
+            "hint": word.hint,
+        }
+
+    return {
+        "type": "role",
+        "role": "player",
+        "word": word.word,
+    }
+
+def generate_turn_order(
+    players: list[PlayerModel],
+) -> list[PlayerModel]:
+
+    ordered_players = players.copy()
+
+    random.shuffle(ordered_players)
+
+    return ordered_players
+
+async def finish_discussion_timer(
+    room_id: int,
+    round_id: int,
+    room_code: str,
+) -> None:
+    await asyncio.sleep(10)
+
+    with SessionLocal() as db:
+        round_ = db.get(
+            ImpostorRoundModel,
+            round_id,
+        )
+
+        if round_ is None:
+            return
+
+        if round_.phase != "discussion":
+            return
+
+        room = db.scalar(
+            select(RoomModel)
+            .options(selectinload(RoomModel.players))
+            .where(RoomModel.id == room_id)
+        )
+
+        if room is None:
+            return
+
+        request_count = db.scalar(
+            select(func.count())
+            .select_from(ImpostorVoteRequestModel)
+            .where(
+                ImpostorVoteRequestModel.round_id == round_.id
+            )
+        )
+
+        required_count = (len(room.players) + 1) // 2
+
+        if request_count >= required_count:
+            round_.phase = "voting"
+
+            db.commit()
+
+            await manager.broadcast(
+                room_code,
+                {
+                    "type": "voting_started",
+                },
+            )
+
+            return
+
+        db.execute(
+            delete(ImpostorVoteRequestModel).where(
+                ImpostorVoteRequestModel.round_id == round_.id
+            )
+        )
+
+        round_.clue_cycle += 1
+        round_.phase = "clues"
+
+        first_cycle_turns = db.scalars(
+            select(ImpostorTurnModel)
+            .where(
+                ImpostorTurnModel.round_id == round_.id,
+                ImpostorTurnModel.cycle == 1,
+            )
+            .order_by(ImpostorTurnModel.position)
+        ).all()
+
+        if not first_cycle_turns:
+            return
+
+        for old_turn in first_cycle_turns:
+            turn = ImpostorTurnModel(
+                round_id=round_.id,
+                cycle=round_.clue_cycle,
+                player_id=old_turn.player_id,
+                position=old_turn.position,
+            )
+
+            db.add(turn)
+
+        db.commit()
+
+        starting_player = db.get(
+            PlayerModel,
+            first_cycle_turns[0].player_id,
+        )
+
+        if starting_player is None:
+            return
+
+        await manager.broadcast(
+            room_code,
+            {
+                "type": "new_clue_cycle",
+                "cycle": round_.clue_cycle,
+                "player": {
+                    "id": starting_player.id,
+                    "nickname": starting_player.nickname,
+                },
+                "position": 1,
+                "total_players": len(first_cycle_turns),
+            },
+        )
+
+def get_game_state(
+    db: Session,
+    room: RoomModel,
+    player: PlayerModel,
+) -> dict | None:
+    round_ = get_current_round(
+        db,
+        room.id,
+    )
+
+    if round_ is None:
+        return None
+
+    state = {
+        "type": "game_state",
+        "phase": round_.phase,
+        "mode": round_.mode,
+        "clue_cycle": round_.clue_cycle,
+    }
+
+    if round_.mode == "online":
+        completed_turns = db.scalars(
+            select(ImpostorTurnModel)
+            .where(
+                ImpostorTurnModel.round_id == round_.id,
+                ImpostorTurnModel.completed.is_(True),
+                ImpostorTurnModel.clue.is_not(None),
+            )
+            .order_by(
+                ImpostorTurnModel.cycle,
+                ImpostorTurnModel.position,
+            )
+        ).all()
+
+        clues = []
+
+        for turn in completed_turns:
+            clue_player = db.get(
+                PlayerModel,
+                turn.player_id,
+            )
+
+            if clue_player is None:
+                continue
+
+            clues.append(
+                {
+                    "player": {
+                        "id": clue_player.id,
+                        "nickname": clue_player.nickname,
+                    },
+                    "clue": turn.clue,
+                    "cycle": turn.cycle,
+                }
+            )
+
+        state["clues"] = clues
+
+    if round_.phase == "clues":
+        current_turn = db.scalar(
+            select(ImpostorTurnModel)
+            .where(
+                ImpostorTurnModel.round_id == round_.id,
+                ImpostorTurnModel.cycle == round_.clue_cycle,
+                ImpostorTurnModel.completed.is_(False),
+            )
+            .order_by(ImpostorTurnModel.position)
+            .limit(1)
+        )
+
+        if current_turn is not None:
+            current_player = db.get(
+                PlayerModel,
+                current_turn.player_id,
+            )
+
+            if current_player is not None:
+                state["current_player"] = {
+                    "id": current_player.id,
+                    "nickname": current_player.nickname,
+                }
+
+                state["position"] = current_turn.position + 1
+
+        player_count = db.scalar(
+            select(func.count())
+            .select_from(ImpostorTurnModel)
+            .where(
+                ImpostorTurnModel.round_id == round_.id,
+                ImpostorTurnModel.cycle == round_.clue_cycle,
+            )
+        )
+
+        state["total_players"] = player_count
+
+    if round_.phase == "discussion":
+        request_count = db.scalar(
+            select(func.count())
+            .select_from(ImpostorVoteRequestModel)
+            .where(
+                ImpostorVoteRequestModel.round_id == round_.id
+            )
+        )
+
+        required_count = (len(room.players) + 1) // 2
+
+        has_requested = db.scalar(
+            select(ImpostorVoteRequestModel.id).where(
+                ImpostorVoteRequestModel.round_id == round_.id,
+                ImpostorVoteRequestModel.player_id == player.id,
+            )
+        )
+
+        state["voting_requests"] = request_count
+        state["voting_required"] = required_count
+        state["has_requested_voting"] = (
+            has_requested is not None
+        )
+
+    return state
+
+def create_impostor_round(
+    db: Session,
+    room: RoomModel,
+    mode: str,
+) -> tuple[ImpostorRoundModel, list[PlayerModel]]:
+    word = get_random_word(db)
+
+    impostor = choose_impostor(
+        room.players
+    )
+
+    round_ = ImpostorRoundModel(
+        room_id=room.id,
+        word_id=word.id,
+        impostor_player_id=impostor.id,
+        mode=mode,
+        phase="clues",
+        clue_cycle=1,
+    )
+
+    db.add(round_)
+    db.flush()
+
+    turn_order = generate_turn_order(
+        room.players
+    )
+
+    for position, player in enumerate(turn_order):
+        turn = ImpostorTurnModel(
+            round_id=round_.id,
+            cycle=1,
+            player_id=player.id,
+            position=position,
+        )
+
+        db.add(turn)
+
+    room.status = "playing"
+
+    db.commit()
+
+    return round_, turn_order
