@@ -24,7 +24,13 @@ import GameResult from "../components/impostor/GameResult";
 import ImpostorGame from "../components/impostor/ImpostorGame";
 import Lobby from "../components/impostor/Lobby";
 
-const WS_URL = "ws://127.0.0.1:8000";
+const WS_PROTOCOL =
+  window.location.protocol === "https:"
+    ? "wss"
+    : "ws";
+
+const WS_URL =
+  `${WS_PROTOCOL}://${window.location.host}/api`;
 
 export default function RoomPage() {
   const { code } = useParams();

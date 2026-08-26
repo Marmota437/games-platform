@@ -1,6 +1,7 @@
 import type { Game, Room, RoomSession } from "../types/api";
 
-const API_URL = "http://127.0.0.1:8000";
+const API_URL =
+  import.meta.env.VITE_API_URL ?? "/api";
 
 export async function getGames(): Promise<Game[]> {
   const response = await fetch(`${API_URL}/games/`);
