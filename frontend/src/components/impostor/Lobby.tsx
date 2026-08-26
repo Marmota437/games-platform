@@ -16,6 +16,8 @@ interface LobbyProps {
 
   playerPresence: Record<number, PlayerPresenceStatus>;
 
+  actionError: string | null;
+
   onModeChange: (mode: ImpostorMode) => void;
 
   onStartGame: () => void;
@@ -29,9 +31,13 @@ export default function Lobby({
   mode,
   starting,
   playerPresence,
+  actionError,
   onModeChange,
   onStartGame,
 }: LobbyProps) {
+  const activePlayers = room.players.length;
+  const canStart = activePlayers >= 3 && connected;
+
   return (
     <main className="min-h-screen bg-zinc-950 px-4 py-10 text-zinc-100">
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-8">
@@ -291,9 +297,25 @@ export default function Lobby({
                   </button>
                 </div>
 
+                {actionError && (
+                  <div
+                    className="
+                    mt-4
+                    rounded-xl
+                    border border-red-900/50
+                    bg-red-950/40
+                    px-4 py-3
+                    text-sm
+                    text-red-300
+                    "
+                  >
+                    {actionError}
+                  </div>
+                )}
+
                 <button
                   onClick={onStartGame}
-                  disabled={starting || !connected}
+                  disabled={starting || !canStart}
                   className="
                     mt-6
                     w-full
@@ -309,6 +331,11 @@ export default function Lobby({
                 >
                   {starting ? "Uruchamianie..." : "Rozpocznij grę"}
                 </button>
+                {room.players.length < 3 && (
+                  <p className="mt-3 text-center text-sm text-zinc-500">
+                    Potrzeba minimum 3 graczy.
+                  </p>
+                )}
               </>
             ) : (
               <div

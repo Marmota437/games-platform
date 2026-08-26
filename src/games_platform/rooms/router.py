@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import (
@@ -17,7 +17,6 @@ from sqlalchemy.orm import Session, selectinload
 
 from games_platform.database import SessionLocal, get_db
 from games_platform.games.impostor.models import (
-    ImpostorRoundModel,
     ImpostorTurnModel,
     ImpostorVoteModel,
     ImpostorVoteRequestModel,
@@ -28,13 +27,10 @@ from games_platform.games.impostor.schemas import (
     VoteSubmit,
 )
 from games_platform.games.impostor.service import (
-    choose_impostor,
     create_impostor_round,
     finish_discussion_timer,
-    generate_turn_order,
     get_current_round,
     get_game_state,
-    get_random_word,
     get_role_message,
 )
 from games_platform.games.models import GameModel
@@ -51,6 +47,279 @@ from games_platform.rooms.service import (
     generate_unique_room_code,
 )
 from games_platform.websocket.manager import manager
+
+# Helper
+
+def room_to_response(
+    room: RoomModel,
+) -> Room:
+    room_response = Room.model_validate(room)
+
+    return room_response.model_copy(
+        update={
+            "players": [
+                Player.model_validate(player)
+                for player in room.players
+                if player.is_active
+            ]
+        }
+    )
+
+def room_with_active_players(
+    db: Session,
+    code: str,
+) -> RoomModel | None:
+    return db.scalar(
+        select(RoomModel)
+        .options(selectinload(RoomModel.players.and_(PlayerModel.is_active.is_(True))))
+        .where(RoomModel.code == code.upper())
+    )
+
+
+async def expire_disconnected_player(
+    room_id: int,
+    player_id: int,
+    room_code: str,
+) -> None:
+    game_aborted = False
+    new_cycle_data = None
+    new_host_data = None
+    nickname = None
+
+    with SessionLocal() as db:
+        room = db.scalar(
+            select(RoomModel)
+            .options(
+                selectinload(
+                    RoomModel.players
+                )
+            )
+            .where(
+                RoomModel.id == room_id
+            )
+        )
+
+        if room is None:
+            return
+
+        player = db.get(
+            PlayerModel,
+            player_id,
+        )
+
+        if (
+            player is None
+            or not player.is_active
+        ):
+            return
+
+        if manager.is_connected(
+            room_code,
+            player_id,
+        ):
+            return
+
+        nickname = player.nickname
+        was_host = player.is_host
+
+        round_ = None
+
+        if room.status == "playing":
+            round_ = get_current_round(
+                db,
+                room.id,
+            )
+
+        was_impostor = (
+            round_ is not None
+            and round_.impostor_player_id
+                == player_id
+        )
+
+        player.is_active = False
+        player.is_host = False
+
+        remaining_players = [
+            current_player
+            for current_player in room.players
+            if (
+                current_player.id != player_id
+                and current_player.is_active
+            )
+        ]
+
+        if (
+            was_host
+            and remaining_players
+        ):
+            new_host = min(
+                remaining_players,
+                key=lambda p: p.joined_at,
+            )
+
+            new_host.is_host = True
+
+            new_host_data = {
+                "id": new_host.id,
+                "nickname": new_host.nickname,
+            }
+
+        if (
+            round_ is not None
+            and round_.phase
+            not in (
+                "finished",
+                "aborted",
+            )
+        ):
+
+            if was_impostor:
+                round_.phase = "aborted"
+                room.status = "waiting"
+
+                game_aborted = True
+
+
+            else:
+                db.execute(
+                    delete(
+                        ImpostorVoteRequestModel
+                    ).where(
+                        ImpostorVoteRequestModel.round_id
+                        == round_.id
+                    )
+                )
+
+                db.execute(
+                    delete(
+                        ImpostorVoteModel
+                    ).where(
+                        ImpostorVoteModel.round_id
+                        == round_.id
+                    )
+                )
+
+                round_.clue_cycle += 1
+                round_.phase = "clues"
+
+                first_cycle_turns = db.scalars(
+                    select(
+                        ImpostorTurnModel
+                    )
+                    .where(
+                        ImpostorTurnModel.round_id
+                        == round_.id,
+                        ImpostorTurnModel.cycle
+                        == 1,
+                    )
+                    .order_by(
+                        ImpostorTurnModel.position
+                    )
+                ).all()
+
+                active_player_ids = {
+                    active_player.id
+                    for active_player
+                    in remaining_players
+                }
+
+                ordered_player_ids = [
+                    turn.player_id
+                    for turn
+                    in first_cycle_turns
+                    if (
+                        turn.player_id
+                        in active_player_ids
+                    )
+                ]
+
+                for (
+                    position,
+                    active_player_id,
+                ) in enumerate(
+                    ordered_player_ids
+                ):
+                    db.add(
+                        ImpostorTurnModel(
+                            round_id=round_.id,
+                            cycle=round_.clue_cycle,
+                            player_id=active_player_id,
+                            position=position,
+                        )
+                    )
+
+                if ordered_player_ids:
+                    starting_player = db.get(
+                        PlayerModel,
+                        ordered_player_ids[0],
+                    )
+
+                    if starting_player is not None:
+                        new_cycle_data = {
+                            "type":
+                                "new_clue_cycle",
+
+                            "cycle":
+                                round_.clue_cycle,
+
+                            "player": {
+                                "id":
+                                    starting_player.id,
+
+                                "nickname":
+                                    starting_player.nickname,
+                            },
+
+                            "position": 1,
+
+                            "total_players":
+                                len(
+                                    ordered_player_ids
+                                ),
+
+                            "reason":
+                                "player_removed",
+                        }
+
+        db.commit()
+
+    await manager.broadcast(
+        room_code,
+        {
+            "type": "player_removed",
+            "player": {
+                "id": player_id,
+                "nickname": nickname,
+            },
+        },
+    )
+
+    if new_host_data is not None:
+        await manager.broadcast(
+            room_code,
+            {
+                "type": "host_changed",
+                "player": new_host_data,
+            },
+        )
+
+    if game_aborted:
+        await manager.broadcast(
+            room_code,
+            {
+                "type": "game_aborted",
+                "reason":
+                    "impostor_disconnected",
+            },
+        )
+
+        return
+
+    if new_cycle_data is not None:
+        await manager.broadcast(
+            room_code,
+            new_cycle_data,
+        )
 
 router = APIRouter(
     prefix="/rooms",
@@ -118,10 +387,9 @@ def get_room(
     code: str,
     db: Annotated[Session, Depends(get_db)],
 ):
-    room = db.scalar(
-        select(RoomModel)
-        .options(selectinload(RoomModel.players))
-        .where(RoomModel.code == code.upper())
+    room = room_with_active_players(
+        db,
+        code,
     )
 
     if room is None:
@@ -130,7 +398,7 @@ def get_room(
             detail="Room not found",
         )
 
-    return room
+    return room_to_response(room)
 
 
 @router.post(
@@ -144,10 +412,11 @@ def join_room(
     background_tasks: BackgroundTasks,
     db: Annotated[Session, Depends(get_db)],
 ):
-    room = db.scalar(
-        select(RoomModel)
-        .options(selectinload(RoomModel.players))
-        .where(RoomModel.code == code.upper())
+    code = code.upper()
+
+    room = room_with_active_players(
+        db,
+        code,
     )
 
     if room is None:
@@ -163,7 +432,8 @@ def join_room(
         )
 
     nickname_exists = any(
-        player.nickname.lower() == player_data.nickname.lower()
+        player.nickname.lower()
+        == player_data.nickname.lower()
         for player in room.players
     )
 
@@ -173,7 +443,10 @@ def join_room(
             detail="Nickname already taken",
         )
 
-    game = db.get(GameModel, room.game_id)
+    game = db.get(
+        GameModel,
+        room.game_id,
+    )
 
     if game is None:
         raise HTTPException(
@@ -191,6 +464,7 @@ def join_room(
         room_id=room.id,
         nickname=player_data.nickname,
         is_host=False,
+        is_active=True,
         session_token=generate_player_token(),
     )
 
@@ -198,25 +472,34 @@ def join_room(
     db.commit()
     db.refresh(player)
 
-    player_response = Player.model_validate(player)
+    player_response = Player.model_validate(
+        player
+    )
 
     background_tasks.add_task(
         manager.broadcast,
-        code.upper(),
+        code,
         {
             "type": "player_joined",
-            "player": jsonable_encoder(player_response),
+            "player": jsonable_encoder(
+                player_response
+            ),
         },
     )
 
-    updated_room = db.scalar(
-        select(RoomModel)
-        .options(selectinload(RoomModel.players))
-        .where(RoomModel.id == room.id)
+    updated_room = room_with_active_players(
+        db,
+        code,
     )
 
+    if updated_room is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Room not found",
+        )
+
     return RoomSession(
-        room=updated_room,
+        room=room_to_response(updated_room),
         player_id=player.id,
         session_token=player.session_token,
     )
@@ -257,6 +540,7 @@ async def room_websocket(
             select(PlayerModel).where(
                 PlayerModel.room_id == room.id,
                 PlayerModel.session_token == token,
+                PlayerModel.is_active.is_(True),
             )
         )
 
@@ -274,8 +558,7 @@ async def room_websocket(
             return
 
         player_id = player.id
-
-        room_data = Room.model_validate(room)
+        room_id = room.id
 
         game_state = get_game_state(
             db,
@@ -313,17 +596,16 @@ async def room_websocket(
     await websocket.send_json(
         {
             "type": "presence_state",
-            "connected_player_ids":
-                manager.get_connected_players(
-                    code
-                ),
+            "connected_player_ids": manager.get_connected_players(code),
         }
     )
 
     await websocket.send_json(
         {
             "type": "room_state",
-            "room": jsonable_encoder(room_data),
+            "room": jsonable_encoder(
+                room_to_response(room)
+            ),
         }
     )
 
@@ -368,6 +650,12 @@ async def room_websocket(
                     "player_id": player_id,
                     "status": "disconnected",
                 },
+            )
+
+            await expire_disconnected_player(
+                room_id,
+                player_id,
+                code,
             )
 
         manager.schedule_disconnect(
@@ -429,10 +717,27 @@ async def start_room(
             detail="Game not found",
         )
 
-    if len(room.players) < game.min_players:
+    active_players = [player for player in room.players if player.is_active]
+
+    connected_players = [
+        player
+        for player in active_players
+        if manager.is_connected(
+            code,
+            player.id,
+        )
+    ]
+
+    if len(active_players) < game.min_players:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Minimum {game.min_players} players required",
+            detail=(f"Minimum {game.min_players} players required"),
+        )
+
+    if len(connected_players) != len(active_players):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=("Wait for disconnected players to reconnect"),
         )
 
     round_, turn_order = create_impostor_round(
@@ -790,6 +1095,7 @@ async def submit_vote(
         select(PlayerModel).where(
             PlayerModel.room_id == room.id,
             PlayerModel.session_token == token,
+            PlayerModel.is_active.is_(True),
         )
     )
 
@@ -820,6 +1126,7 @@ async def submit_vote(
         select(PlayerModel).where(
             PlayerModel.id == data.target_player_id,
             PlayerModel.room_id == room.id,
+            PlayerModel.is_active.is_(True),
         )
     )
 
@@ -863,7 +1170,9 @@ async def submit_vote(
         .where(ImpostorVoteModel.round_id == round_.id)
     )
 
-    total_players = len(room.players)
+    active_players = [player for player in room.players if player.is_active]
+
+    total_players = len(active_players)
 
     await manager.broadcast(
         code,
@@ -1184,6 +1493,7 @@ async def leave_room(
         select(PlayerModel).where(
             PlayerModel.room_id == room.id,
             PlayerModel.session_token == token,
+            PlayerModel.is_active.is_(True),
         )
     )
 
@@ -1203,134 +1513,21 @@ async def leave_room(
     nickname = player.nickname
     was_host = player.is_host
 
-    db.delete(player)
-    db.flush()
+    player.is_active = False
+    player.is_host = False
 
     remaining_players = db.scalars(
         select(PlayerModel)
-        .where(PlayerModel.room_id == room.id)
-        .order_by(PlayerModel.joined_at)
-    ).all()
-
-    if not remaining_players:
-        db.delete(room)
-        db.commit()
-
-        await manager.broadcast(
-            code,
-            {
-                "type": "room_closed",
-            },
-        )
-
-        return {
-            "status": "room_closed",
-        }
-
-    new_host = None
-
-    if was_host:
-        new_host = remaining_players[0]
-        new_host.is_host = True
-
-    db.commit()
-
-    await manager.broadcast(
-        code,
-        {
-            "type": "player_left",
-            "player": {
-                "id": player_id,
-                "nickname": nickname,
-            },
-        },
-    )
-
-    if new_host is not None:
-        await manager.broadcast(
-            code,
-            {
-                "type": "host_changed",
-                "player": {
-                    "id": new_host.id,
-                    "nickname": new_host.nickname,
-                },
-            },
-        )
-
-    return {
-        "status": "left",
-    }
-
-
-@router.delete("/{code}/leave")
-async def leave_room(
-    code: str,
-    token: str,
-    db: Annotated[Session, Depends(get_db)],
-):
-    code = code.upper()
-
-    room = db.scalar(
-        select(RoomModel)
-        .options(selectinload(RoomModel.players))
-        .where(RoomModel.code == code)
-    )
-
-    if room is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Room not found",
-        )
-
-    player = db.scalar(
-        select(PlayerModel).where(
+        .where(
             PlayerModel.room_id == room.id,
-            PlayerModel.session_token == token,
+            PlayerModel.is_active.is_(True),
         )
-    )
-
-    if player is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Invalid player token",
-        )
-
-    if room.status != "waiting":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Cannot leave while game is running",
-        )
-
-    player_id = player.id
-    nickname = player.nickname
-    was_host = player.is_host
-
-    db.delete(player)
-    db.flush()
-
-    remaining_players = db.scalars(
-        select(PlayerModel)
-        .where(PlayerModel.room_id == room.id)
         .order_by(PlayerModel.joined_at)
     ).all()
 
-    if not remaining_players:
-        db.delete(room)
-        db.commit()
-
-        await manager.disconnect_player(
-            code,
-            player_id,
-        )
-
-        return {
-            "status": "room_closed",
-        }
-
     new_host = None
 
-    if was_host:
+    if was_host and remaining_players:
         new_host = remaining_players[0]
         new_host.is_host = True
 
@@ -1363,6 +1560,11 @@ async def leave_room(
         code,
         player_id,
     )
+
+    if not remaining_players:
+        return {
+            "status": "room_empty",
+        }
 
     return {
         "status": "left",

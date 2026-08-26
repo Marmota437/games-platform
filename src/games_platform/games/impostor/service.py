@@ -207,7 +207,7 @@ def get_game_state(
         room.id,
     )
 
-    if round_ is None:
+    if round_ is None or round_.phase == "aborted":
         return None
 
     state = {
@@ -420,9 +420,15 @@ def create_impostor_round(
     room: RoomModel,
     mode: str,
 ) -> tuple[ImpostorRoundModel, list[PlayerModel]]:
+
+    players = [player for player in room.players if player.is_active]
+
+    if not players:
+        raise RuntimeError("No active players available")
+
     word = get_random_word(db)
 
-    impostor = choose_impostor(room.players)
+    impostor = choose_impostor(players)
 
     round_ = ImpostorRoundModel(
         room_id=room.id,
@@ -436,7 +442,7 @@ def create_impostor_round(
     db.add(round_)
     db.flush()
 
-    turn_order = generate_turn_order(room.players)
+    turn_order = generate_turn_order(players)
 
     for position, player in enumerate(turn_order):
         turn = ImpostorTurnModel(

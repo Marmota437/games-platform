@@ -1,12 +1,12 @@
 import type { ImpostorMode } from "../../api/api";
-
-import type { Player } from "../../types/api";
+import type { Player, PlayerPresenceStatus } from "../../types/api";
 
 import ClueHistory from "./ClueHistory";
 import CluePhase from "./CluePhase";
 import DiscussionPhase from "./DiscussionPhase";
 import RoleCard from "./RoleCard";
 import VotingPhase from "./VotingPhase";
+import GamePlayers from "./GamePlayers";
 
 type GamePhase = "clues" | "discussion" | "voting" | "finished";
 
@@ -63,6 +63,8 @@ interface ImpostorGameProps {
 
   players: Player[];
 
+  playerPresence: Record<number, PlayerPresenceStatus>;
+
   votesSubmitted: number;
   hasVoted: boolean;
   submittingVote: boolean;
@@ -106,6 +108,8 @@ export default function ImpostorGame({
   onRequestVoting,
 
   players,
+
+  playerPresence,
 
   votesSubmitted,
   hasVoted,
@@ -205,6 +209,12 @@ export default function ImpostorGame({
             </span>
           </div>
         </header>
+
+        <GamePlayers
+          players={players}
+          playerId={playerId}
+          playerPresence={playerPresence}
+        />
 
         <RoleCard role={role} word={word} hint={hint} />
 

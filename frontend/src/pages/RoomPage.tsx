@@ -4,6 +4,7 @@ import { useNavigate, useParams } from "react-router-dom";
 
 import {
   getRoom,
+  joinRoom,
   playAgain,
   requestVoting,
   startGame,
@@ -32,6 +33,8 @@ export default function RoomPage() {
   const [room, setRoom] = useState<Room | null>(null);
 
   const [error, setError] = useState<string | null>(null);
+
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [connected, setConnected] = useState(false);
 
@@ -122,9 +125,21 @@ export default function RoomPage() {
     Record<number, PlayerPresenceStatus>
   >({});
 
-  const playerId = Number(sessionStorage.getItem("player_id"));
+  const [token, setToken] = useState<string | null>(() =>
+    sessionStorage.getItem("player_token"),
+  );
 
-  const token = sessionStorage.getItem("player_token");
+  const [playerId, setPlayerId] = useState<number>(() => {
+    const storedPlayerId = sessionStorage.getItem("player_id");
+
+    return storedPlayerId ? Number(storedPlayerId) : 0;
+  });
+
+  const [joinNickname, setJoinNickname] = useState("");
+
+  const [joiningByLink, setJoiningByLink] = useState(false);
+
+  const [joinError, setJoinError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!code) {
@@ -488,6 +503,75 @@ export default function RoomPage() {
 
         return;
       }
+
+      if (message.type === "player_removed") {
+        setRoom((currentRoom) => {
+          if (!currentRoom) {
+            return currentRoom;
+          }
+
+          return {
+            ...currentRoom,
+
+            players: currentRoom.players.filter(
+              (player) => player.id !== message.player.id,
+            ),
+          };
+        });
+
+        setPlayerPresence((current) => {
+          const next = {
+            ...current,
+          };
+
+          delete next[message.player.id];
+
+          return next;
+        });
+
+        return;
+      }
+
+      if (message.type === "game_aborted") {
+        setGameStarted(false);
+        setGameResult(null);
+
+        setPhase("clues");
+        setClueCycle(1);
+
+        setRole(null);
+        setWord(null);
+        setHint(null);
+
+        setCurrentPlayer(null);
+        setTurnPosition(null);
+        setTotalPlayers(null);
+
+        setClues([]);
+        setClue("");
+
+        setVotingRequests(0);
+        setVotingRequired(0);
+        setHasRequestedVoting(false);
+
+        setVotesSubmitted(0);
+        setHasVoted(false);
+
+        setDiscussionSeconds(0);
+
+        setRoom((currentRoom) => {
+          if (!currentRoom) {
+            return currentRoom;
+          }
+
+          return {
+            ...currentRoom,
+            status: "waiting",
+          };
+        });
+
+        return;
+      }
     };
 
     socket.onclose = (event) => {
@@ -543,14 +627,14 @@ export default function RoomPage() {
 
     try {
       setStarting(true);
-      setError(null);
+      setActionError(null);
 
       await startGame(code, token, mode);
     } catch (error) {
       if (error instanceof Error) {
-        setError(error.message);
+        setActionError(error.message);
       } else {
-        setError("Nie udało się rozpocząć gry.");
+        setActionError("Nie udało się rozpocząć gry.");
       }
     } finally {
       setStarting(false);
@@ -661,14 +745,167 @@ export default function RoomPage() {
     }
   }
 
+  async function handleJoinByLink() {
+    if (!code) {
+      return;
+    }
+
+    if (!joinNickname.trim()) {
+      setJoinError("Podaj nick.");
+      return;
+    }
+
+    try {
+      setJoiningByLink(true);
+      setJoinError(null);
+
+      const session = await joinRoom(code.toUpperCase(), joinNickname.trim());
+
+      sessionStorage.setItem("player_token", session.session_token);
+
+      sessionStorage.setItem("player_id", session.player_id.toString());
+
+      setToken(session.session_token);
+
+      setPlayerId(session.player_id);
+
+      setRoom(session.room);
+    } catch (error) {
+      if (error instanceof Error) {
+        setJoinError(error.message);
+      } else {
+        setJoinError("Nie udało się dołączyć do pokoju.");
+      }
+    } finally {
+      setJoiningByLink(false);
+    }
+  }
+
   if (!token) {
     return (
-      <main>
-        <h1>Brak sesji</h1>
+      <main className="min-h-screen bg-zinc-950 px-4 py-12 text-zinc-100">
+        <div className="mx-auto w-full max-w-md">
+          <div
+            className="
+            rounded-2xl
+            border border-zinc-800
+            bg-zinc-900/70
+            p-6
+          "
+          >
+            <p
+              className="
+              text-sm
+              font-semibold
+              uppercase
+              tracking-[0.25em]
+              text-violet-400
+            "
+            >
+              Zaproszenie
+            </p>
 
-        <p>Musisz najpierw utworzyć pokój lub do niego dołączyć.</p>
+            <h1 className="mt-3 text-3xl font-black">Dołącz do pokoju</h1>
 
-        <button onClick={() => navigate("/")}>Wróć</button>
+            <p className="mt-2 text-zinc-400">Kod pokoju:</p>
+
+            <div
+              className="
+              mt-3
+              text-center
+              text-3xl
+              font-black
+              tracking-[0.25em]
+              text-violet-300
+            "
+            >
+              {code?.toUpperCase()}
+            </div>
+
+            <label className="mt-8 block text-sm font-medium text-zinc-300">
+              Twój nick
+            </label>
+
+            <input
+              value={joinNickname}
+              onChange={(event) => setJoinNickname(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  handleJoinByLink();
+                }
+              }}
+              placeholder="Wpisz nick"
+              maxLength={30}
+              autoFocus
+              className="
+              mt-2
+              w-full
+              rounded-xl
+              border border-zinc-800
+              bg-zinc-950
+              px-4 py-3
+              outline-none
+              transition
+              placeholder:text-zinc-600
+              focus:border-violet-500
+              focus:ring-2
+              focus:ring-violet-500/20
+            "
+            />
+
+            {joinError && (
+              <div
+                className="
+                mt-4
+                rounded-xl
+                border border-red-900/50
+                bg-red-950/40
+                px-4 py-3
+                text-sm
+                text-red-300
+              "
+              >
+                {joinError}
+              </div>
+            )}
+
+            <button
+              onClick={handleJoinByLink}
+              disabled={joiningByLink || !joinNickname.trim()}
+              className="
+              mt-5
+              w-full
+              rounded-xl
+              bg-violet-600
+              px-4 py-3
+              font-semibold
+              transition
+              hover:bg-violet-500
+              disabled:cursor-not-allowed
+              disabled:opacity-50
+            "
+            >
+              {joiningByLink ? "Dołączanie..." : "Dołącz"}
+            </button>
+
+            <button
+              onClick={() => navigate("/")}
+              className="
+              mt-3
+              w-full
+              rounded-xl
+              px-4 py-3
+              text-sm
+              text-zinc-400
+              transition
+              hover:bg-zinc-800
+              hover:text-zinc-200
+            "
+            >
+              Wróć na stronę główną
+            </button>
+          </div>
+        </div>
       </main>
     );
   }
@@ -736,6 +973,7 @@ export default function RoomPage() {
         requestingVoting={requestingVoting}
         onRequestVoting={handleRequestVoting}
         players={room.players}
+        playerPresence={playerPresence}
         votesSubmitted={votesSubmitted}
         hasVoted={hasVoted}
         submittingVote={submittingVote}
@@ -753,6 +991,7 @@ export default function RoomPage() {
       isHost={isHost}
       mode={mode}
       starting={starting}
+      actionError={actionError}
       onModeChange={setMode}
       onStartGame={handleStartGame}
     />

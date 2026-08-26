@@ -49,7 +49,9 @@ export async function joinRoom(
   });
 
   if (!response.ok) {
-    throw new Error("Failed to join room");
+    const data = await response.json();
+
+    throw new Error(data.detail ?? "Nie udało się dołączyć do pokoju.");
   }
 
   return response.json();

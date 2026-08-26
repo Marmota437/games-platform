@@ -66,7 +66,9 @@ export type RoomWebSocketMessage =
   | GameFinishedMessage
   | GameStateMessage
   | PlayerPresenceMessage
-  | PresenceStateMessage;
+  | PresenceStateMessage
+  | PlayerRemovedMessage
+  | GameAbortedMessage;
 
 export interface GameStartedMessage {
   type: "game_started";
@@ -248,4 +250,21 @@ export interface PresenceStateMessage {
   type: "presence_state";
 
   connected_player_ids: number[];
+}
+
+export interface PlayerRemovedMessage {
+  type: "player_removed";
+
+  player: {
+    id: number;
+    nickname: string;
+  };
+}
+
+export interface GameAbortedMessage {
+  type: "game_aborted";
+
+  reason:
+    | "player_disconnected"
+    | "impostor_disconnected";
 }

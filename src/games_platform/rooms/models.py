@@ -86,3 +86,10 @@ class PlayerModel(Base):
         index=True,
         nullable=False,
     )
+
+    is_active: Mapped[bool] = mapped_column(
+    Boolean,
+    default=True,
+    server_default="true",
+    nullable=False,
+)
