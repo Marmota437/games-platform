@@ -13,7 +13,11 @@ import {
 
 import type { ImpostorMode } from "../api/api";
 
-import type { Room, RoomWebSocketMessage } from "../types/api";
+import type {
+  Room,
+  RoomWebSocketMessage,
+  PlayerPresenceStatus,
+} from "../types/api";
 
 import GameResult from "../components/impostor/GameResult";
 import ImpostorGame from "../components/impostor/ImpostorGame";
@@ -113,6 +117,10 @@ export default function RoomPage() {
   } | null>(null);
 
   const [startingAgain, setStartingAgain] = useState(false);
+
+  const [playerPresence, setPlayerPresence] = useState<
+    Record<number, PlayerPresenceStatus>
+  >({});
 
   const playerId = Number(sessionStorage.getItem("player_id"));
 
@@ -259,6 +267,11 @@ export default function RoomPage() {
           };
         });
 
+        setPlayerPresence((current) => ({
+          ...current,
+          [message.player.id]: "connected",
+        }));
+
         return;
       }
 
@@ -275,6 +288,11 @@ export default function RoomPage() {
             ),
           };
         });
+
+        setPlayerPresence((current) => ({
+          ...current,
+          [message.player.id]: "disconnected",
+        }));
 
         return;
       }
@@ -445,6 +463,28 @@ export default function RoomPage() {
 
           votes: message.votes,
         });
+
+        return;
+      }
+
+      if (message.type === "presence_state") {
+        const presence: Record<number, PlayerPresenceStatus> = {};
+
+        for (const playerId of message.connected_player_ids) {
+          presence[playerId] = "connected";
+        }
+
+        setPlayerPresence(presence);
+
+        return;
+      }
+
+      if (message.type === "player_presence") {
+        setPlayerPresence((current) => ({
+          ...current,
+
+          [message.player_id]: message.status,
+        }));
 
         return;
       }
@@ -708,6 +748,7 @@ export default function RoomPage() {
     <Lobby
       room={room}
       playerId={playerId}
+      playerPresence={playerPresence}
       connected={connected}
       isHost={isHost}
       mode={mode}

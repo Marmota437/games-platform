@@ -64,7 +64,9 @@ export type RoomWebSocketMessage =
   | VoteSubmittedMessage
   | NewClueCycleMessage
   | GameFinishedMessage
-  | GameStateMessage;
+  | GameStateMessage
+  | PlayerPresenceMessage
+  | PresenceStateMessage;
 
 export interface GameStartedMessage {
   type: "game_started";
@@ -226,4 +228,24 @@ export interface GameStateMessage {
     };
     votes: number;
   }[];
+}
+export type PlayerPresenceStatus =
+  | "connected"
+  | "reconnecting"
+  | "disconnected";
+
+export interface PlayerPresenceMessage {
+  type: "player_presence";
+
+  player_id: number;
+
+  status: PlayerPresenceStatus;
+
+  grace_seconds?: number;
+}
+
+export interface PresenceStateMessage {
+  type: "presence_state";
+
+  connected_player_ids: number[];
 }

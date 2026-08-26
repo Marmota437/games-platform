@@ -301,6 +301,25 @@ async def room_websocket(
         websocket,
     )
 
+    await manager.broadcast(
+        code,
+        {
+            "type": "player_presence",
+            "player_id": player_id,
+            "status": "connected",
+        },
+    )
+
+    await websocket.send_json(
+        {
+            "type": "presence_state",
+            "connected_player_ids":
+                manager.get_connected_players(
+                    code
+                ),
+        }
+    )
+
     await websocket.send_json(
         {
             "type": "room_state",
@@ -323,6 +342,38 @@ async def room_websocket(
             code,
             player_id,
             websocket,
+        )
+
+        if manager.is_connected(
+            code,
+            player_id,
+        ):
+            return
+
+        await manager.broadcast(
+            code,
+            {
+                "type": "player_presence",
+                "player_id": player_id,
+                "status": "reconnecting",
+                "grace_seconds": 20,
+            },
+        )
+
+        async def mark_disconnected():
+            await manager.broadcast(
+                code,
+                {
+                    "type": "player_presence",
+                    "player_id": player_id,
+                    "status": "disconnected",
+                },
+            )
+
+        manager.schedule_disconnect(
+            code,
+            player_id,
+            mark_disconnected,
         )
 
 

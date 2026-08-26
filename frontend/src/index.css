@@ -1,13 +1,13 @@
-* {
-  box-sizing: border-box;
-}
+@import "tailwindcss";
 
 body {
   margin: 0;
-  font-family: Inter, system-ui, sans-serif;
-}
-
-button,
-input {
-  font: inherit;
+  min-width: 320px;
+  min-height: 100vh;
+  background: #09090b;
+  color: #fafafa;
+  font-family:
+    Inter,
+    system-ui,
+    sans-serif;
 }

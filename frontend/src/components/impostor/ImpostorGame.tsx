@@ -15,6 +15,7 @@ interface Clue {
     id: number;
     nickname: string;
   };
+
   clue: string;
 }
 
@@ -113,62 +114,138 @@ export default function ImpostorGame({
   onVote,
 }: ImpostorGameProps) {
   return (
-    <main>
-      <h1>Impostor</h1>
+    <main className="min-h-screen bg-zinc-950 px-4 py-8 text-zinc-100 sm:py-10">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
+        <header
+          className="
+            flex
+            flex-col
+            gap-4
+            rounded-2xl
+            border border-zinc-800
+            bg-zinc-900/70
+            p-5
+            sm:flex-row
+            sm:items-center
+            sm:justify-between
+          "
+        >
+          <div>
+            <p
+              className="
+                text-sm
+                font-semibold
+                uppercase
+                tracking-[0.25em]
+                text-violet-400
+              "
+            >
+              Games Platform
+            </p>
 
-      <p>
-        Tryb: <strong>{mode === "online" ? "Online" : "Offline"}</strong>
-      </p>
+            <h1 className="mt-2 text-3xl font-black">Impostor</h1>
+          </div>
 
-      <p>WebSocket: {connected ? "połączono" : "rozłączono"}</p>
+          <div className="flex flex-wrap gap-2">
+            <span
+              className="
+                rounded-full
+                border border-zinc-800
+                bg-zinc-950/70
+                px-3 py-2
+                text-sm
+                font-medium
+                text-zinc-300
+              "
+            >
+              {mode === "online" ? "Online" : "Offline"}
+            </span>
 
-      <p>
-        Seria podpowiedzi: <strong>{clueCycle}</strong>
-      </p>
+            <span
+              className="
+                rounded-full
+                border border-zinc-800
+                bg-zinc-950/70
+                px-3 py-2
+                text-sm
+                font-medium
+                text-zinc-300
+              "
+            >
+              Seria {clueCycle}
+            </span>
 
-      <hr />
+            <span
+              className={`
+                inline-flex
+                items-center
+                gap-2
+                rounded-full
+                border
+                px-3 py-2
+                text-sm
+                font-medium
+                ${
+                  connected
+                    ? "border-emerald-900/60 bg-emerald-950/50 text-emerald-300"
+                    : "border-red-900/60 bg-red-950/50 text-red-300"
+                }
+              `}
+            >
+              <span
+                className={`
+                  h-2
+                  w-2
+                  rounded-full
+                  ${connected ? "bg-emerald-400" : "bg-red-400"}
+                `}
+              />
 
-      <RoleCard role={role} word={word} hint={hint} />
+              {connected ? "Połączono" : "Rozłączono"}
+            </span>
+          </div>
+        </header>
 
-      <hr />
+        <RoleCard role={role} word={word} hint={hint} />
 
-      {mode === "online" && <ClueHistory clues={clues} />}
+        {mode === "online" && <ClueHistory clues={clues} />}
 
-      {phase === "clues" && (
-        <CluePhase
-          mode={mode}
-          currentPlayer={currentPlayer}
-          playerId={playerId}
-          turnPosition={turnPosition}
-          totalPlayers={totalPlayers}
-          clue={clue}
-          submittingTurn={submittingTurn}
-          onClueChange={onClueChange}
-          onSubmitTurn={onSubmitTurn}
-        />
-      )}
+        {phase === "clues" && (
+          <CluePhase
+            mode={mode}
+            currentPlayer={currentPlayer}
+            playerId={playerId}
+            turnPosition={turnPosition}
+            totalPlayers={totalPlayers}
+            clue={clue}
+            submittingTurn={submittingTurn}
+            onClueChange={onClueChange}
+            onSubmitTurn={onSubmitTurn}
+          />
+        )}
 
-      {phase === "discussion" && (
-        <DiscussionPhase
-          discussionSeconds={discussionSeconds}
-          votingRequests={votingRequests}
-          votingRequired={votingRequired}
-          hasRequestedVoting={hasRequestedVoting}
-          requestingVoting={requestingVoting}
-          onRequestVoting={onRequestVoting}
-        />
-      )}
+        {phase === "discussion" && (
+          <DiscussionPhase
+            discussionSeconds={discussionSeconds}
+            votingRequests={votingRequests}
+            votingRequired={votingRequired}
+            hasRequestedVoting={hasRequestedVoting}
+            requestingVoting={requestingVoting}
+            onRequestVoting={onRequestVoting}
+          />
+        )}
 
-      {phase === "voting" && (
-        <VotingPhase
-          players={players}
-          playerId={playerId}
-          votesSubmitted={votesSubmitted}
-          hasVoted={hasVoted}
-          submittingVote={submittingVote}
-          onVote={onVote}
-        />
-      )}
+        {phase === "voting" && (
+          <VotingPhase
+            players={players}
+            playerId={playerId}
+            votesSubmitted={votesSubmitted}
+            hasVoted={hasVoted}
+            submittingVote={submittingVote}
+            onVote={onVote}
+          />
+        )}
+      </div>
     </main>
   );
 }
