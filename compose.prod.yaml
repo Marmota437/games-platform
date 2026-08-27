@@ -30,7 +30,7 @@ services:
     restart: unless-stopped
 
     environment:
-      DATABASE_URL: ${DATABASE_URL}
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
 
     depends_on:
       postgres:

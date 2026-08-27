@@ -744,6 +744,11 @@ async def start_room(
         db,
         room,
         start_data.mode,
+        start_data.categories,
+        [
+            word.model_dump()
+            for word in start_data.custom_words
+        ],
     )
 
     await manager.broadcast(
@@ -1421,6 +1426,11 @@ async def play_again(
         db,
         room,
         start_data.mode,
+        start_data.categories,
+        [
+            word.model_dump()
+            for word in start_data.custom_words
+        ],
     )
 
     await manager.broadcast(

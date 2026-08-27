@@ -43,9 +43,17 @@ class ImpostorRoundModel(Base):
         nullable=False,
     )
 
-    word_id: Mapped[int] = mapped_column(
+    word_id: Mapped[int | None] = mapped_column(
         ForeignKey("impostor_words.id"),
-        nullable=False,
+        nullable=True,
+    )
+
+    custom_word: Mapped[str | None] = mapped_column(
+    nullable=True,
+)
+
+    custom_hint: Mapped[str | None] = mapped_column(
+        nullable=True,
     )
 
     impostor_player_id: Mapped[int] = mapped_column(

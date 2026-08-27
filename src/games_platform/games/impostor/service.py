@@ -23,11 +23,19 @@ from games_platform.websocket.manager import manager
 
 def get_random_word(
     db: Session,
-) -> ImpostorWordModel:
-    words = list(db.scalars(select(ImpostorWordModel)).all())
+    categories: list[str],
+) -> ImpostorWordModel | None:
+    if not categories:
+        return None
+
+    words = list(
+        db.scalars(
+            select(ImpostorWordModel).where(ImpostorWordModel.category.in_(categories))
+        ).all()
+    )
 
     if not words:
-        raise RuntimeError("No impostor words available")
+        return None
 
     return random.choice(words)
 
@@ -419,6 +427,8 @@ def create_impostor_round(
     db: Session,
     room: RoomModel,
     mode: str,
+    categories: list[str],
+    custom_words: list[dict],
 ) -> tuple[ImpostorRoundModel, list[PlayerModel]]:
 
     players = [player for player in room.players if player.is_active]
@@ -426,18 +436,69 @@ def create_impostor_round(
     if not players:
         raise RuntimeError("No active players available")
 
-    word = get_random_word(db)
+    public_words = []
+
+    if categories:
+        public_words = list(
+            db.scalars(
+                select(ImpostorWordModel).where(
+                    ImpostorWordModel.category.in_(categories)
+                )
+            ).all()
+        )
+
+    word_pool = []
+
+    for word in public_words:
+        word_pool.append(
+            {
+                "type": "public",
+                "word": word,
+            }
+        )
+
+    for custom_word in custom_words:
+        word_pool.append(
+            {
+                "type": "custom",
+                "word": custom_word,
+            }
+        )
+
+    if not word_pool:
+        raise RuntimeError("No words available for selected categories")
+
+    selected = random.choice(word_pool)
 
     impostor = choose_impostor(players)
 
-    round_ = ImpostorRoundModel(
-        room_id=room.id,
-        word_id=word.id,
-        impostor_player_id=impostor.id,
-        mode=mode,
-        phase="clues",
-        clue_cycle=1,
-    )
+    if selected["type"] == "public":
+        word = selected["word"]
+
+        round_ = ImpostorRoundModel(
+            room_id=room.id,
+            word_id=word.id,
+            custom_word=None,
+            custom_hint=None,
+            impostor_player_id=impostor.id,
+            mode=mode,
+            phase="clues",
+            clue_cycle=1,
+        )
+
+    else:
+        custom_word = selected["word"]
+
+        round_ = ImpostorRoundModel(
+            room_id=room.id,
+            word_id=None,
+            custom_word=custom_word["word"],
+            custom_hint=custom_word["hint"],
+            impostor_player_id=impostor.id,
+            mode=mode,
+            phase="clues",
+            clue_cycle=1,
+        )
 
     db.add(round_)
     db.flush()
