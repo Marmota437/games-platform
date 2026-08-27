@@ -4,6 +4,10 @@ A multiplayer web platform for party games.
 
 Implemented games:**Impostor** (might add more later)
 
+## Check it
+
+http://185.194.141.19/
+
 ## Features
 
 - Room creation with unique room codes
